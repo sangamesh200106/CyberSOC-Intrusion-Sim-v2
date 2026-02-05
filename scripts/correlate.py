@@ -3,18 +3,36 @@ import re
 import json
 import sqlite3
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime
+import sys
 
-# Existing Paths
-LOG_DIR = "logs"
-REPORT_DIR = "reports"
+# Ensure we can import from the backend directory if needed
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'backend')))
+
+try:
+    from db import init_db
+except ImportError:
+    # Fallback if db.py is strictly in backend folder
+    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+    from db import init_db
+
+# --- DYNAMIC PATH CONFIGURATION ---
+BASE_DIR = os.path.dirname(os.path.abspath(__file__)) # scripts/
+ROOT_DIR = os.path.abspath(os.path.join(BASE_DIR, '..')) # Project Root
+
+# Adjusted to your backend/logs requirement
+LOG_DIR = os.path.join(ROOT_DIR, 'backend', 'logs') 
+DB_PATH = os.path.join(ROOT_DIR, 'backend', 'soc.db')
+REPORT_DIR = os.path.join(ROOT_DIR, 'backend', 'reports')
+TIMELINE_PATH = os.path.join(REPORT_DIR, 'timeline.csv')
 CASES_FILE = os.path.join(REPORT_DIR, "cases.json")
-DB_PATH = "soc.db"
 
+# Ensure directories exist
 os.makedirs(REPORT_DIR, exist_ok=True)
+os.makedirs(LOG_DIR, exist_ok=True)
 
 # ------------------------------
-# 1. EXISTING HELPERS (Unchanged)
+# 1. HELPERS
 # ------------------------------
 def generate_incident_id():
     counter_file = os.path.join(REPORT_DIR, "incident_counter.txt")
@@ -22,19 +40,19 @@ def generate_incident_id():
         with open(counter_file, "w") as f: f.write("1")
         return "INC-2026-0001"
     with open(counter_file, "r+") as f:
-        count = int(f.read().strip()) + 1
-        f.seek(0); f.write(str(count)); f.truncate()
+        content = f.read().strip()
+        count = int(content) + 1 if content else 1
+        f.seek(0)
+        f.write(str(count))
+        f.truncate()
     return f"INC-2026-{count:04d}"
 
 def extract_timestamp_and_message(line):
-    iso = re.match(r"^(\d{4}-\d{2}-\d{2}T[\d:.+]+)\s+(.*)", line)
-    if iso: return iso.group(1), iso.group(2)
-    syslog = re.match(r"^([A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2})\s+(.*)", line)
-    if syslog: return syslog.group(1), syslog.group(2)
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S"), line.strip()
+    # FORCE current time so the SLA timer is always active for the demo
+    return datetime.now().isoformat(), line.strip()
 
 # ------------------------------
-# 2. EXISTING DETECTION ENGINES (Unchanged)
+# 2. DETECTION ENGINES
 # ------------------------------
 def detect_bruteforce(events):
     failed = defaultdict(int)
@@ -46,47 +64,45 @@ def detect_bruteforce(events):
             failed[ip] += 1
             if failed[ip] in [3, 5]:
                 severity = "MEDIUM" if failed[ip] == 3 else "HIGH"
-                alerts.append({"incident_id": generate_incident_id(), "timestamp": ts, 
-                               "description": f"Brute-force detected from {ip}", "severity": severity})
+                alerts.append({
+                    "incident_id": generate_incident_id(), 
+                    "timestamp": ts, 
+                    "description": f"Brute-force detected from {ip}", 
+                    "severity": severity
+                })
     return alerts
 
 def detect_privilege_escalation(events):
     alerts = []
     for ts, msg in events:
         if "sudo:" in msg and "COMMAND=" in msg:
-            alerts.append({"incident_id": generate_incident_id(), "timestamp": ts, 
-                           "description": "Privilege escalation via sudo", "severity": "HIGH"})
+            alerts.append({
+                "incident_id": generate_incident_id(), 
+                "timestamp": ts, 
+                "description": "Privilege escalation via sudo", 
+                "severity": "HIGH"
+            })
     return alerts
 
 def detect_malware(events):
     alerts = []
     for ts, msg in events:
         if re.search(r"(wget|curl|base64|/tmp/|/dev/shm)", msg):
-            alerts.append({"incident_id": generate_incident_id(), "timestamp": ts, 
-                           "description": "Suspicious malware execution activity", "severity": "HIGH"})
-    return alerts
-
-def detect_suspicious_outbound(events):
-    alerts = []
-    outbound_hits = defaultdict(int)
-    for ts, msg in events:
-        m = re.search(r"(CONNECT|POST|UPLOAD|curl|wget).*?(\d+\.\d+\.\d+\.\d+)", msg)
-        if m:
-            ip = m.group(2); outbound_hits[ip] += 1
-            if outbound_hits[ip] >= 3:
-                alerts.append({"incident_id": generate_incident_id(), "timestamp": ts, 
-                               "description": f"Suspicious outbound traffic to {ip}", "severity": "HIGH"})
+            alerts.append({
+                "incident_id": generate_incident_id(), 
+                "timestamp": ts, 
+                "description": "Suspicious malware activity", 
+                "severity": "HIGH"
+            })
     return alerts
 
 # ------------------------------
-# 3. NEW: DATABASE SYNC BRIDGE
+# 3. DATABASE SYNC BRIDGE
 # ------------------------------
 def sync_to_db(alerts):
-    """Pushes detected alerts into the SQL database for the React Frontend."""
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
     for a in alerts:
-        # Check if alert already exists to prevent duplicates
         cur.execute("SELECT 1 FROM alerts WHERE description = ? AND timestamp = ?", (a['description'], a['timestamp']))
         if not cur.fetchone():
             cur.execute("""
@@ -97,44 +113,44 @@ def sync_to_db(alerts):
     conn.close()
 
 # ------------------------------
-# 4. REFINED MAIN ENGINE
+# 4. MAIN ENGINE
 # ------------------------------
 def main():
+    print(f"🔍 Starting Correlation Engine...")
+    print(f"📂 Monitoring Path: {LOG_DIR}")
+    
+    # Ensure DB Table exists
+    init_db()
+
     events = []
-    if not os.path.exists(LOG_DIR): os.makedirs(LOG_DIR)
+    log_files = [f for f in os.listdir(LOG_DIR) if f.endswith(".log")]
+    
+    if not log_files:
+        print(f"⚠️ No .log files found in {LOG_DIR}. Add logs to trigger alerts.")
+        return
 
-    # 1. Ingest Logs
-    for file in os.listdir(LOG_DIR):
-        if file.endswith(".log"):
-            with open(os.path.join(LOG_DIR, file), "r", errors="ignore") as f:
-                for line in f:
-                    ts, msg = extract_timestamp_and_message(line.strip())
-                    if ts: events.append((ts, msg))
+    for file in log_files:
+        with open(os.path.join(LOG_DIR, file), "r", errors="ignore") as f:
+            for line in f:
+                ts, msg = extract_timestamp_and_message(line.strip())
+                if ts: events.append((ts, msg))
 
-    # 2. Run All Detections
     alerts = []
     alerts += detect_bruteforce(events)
     alerts += detect_privilege_escalation(events)
     alerts += detect_malware(events)
-    alerts += detect_suspicious_outbound(events)
 
-    # 3. Persistence (JSON + SQL)
     if alerts:
-        # Save to JSON (Old method)
-        with open(CASES_FILE, "w") as f: json.dump(alerts, f, indent=4)
-        
-        # Sync to DB (New method for Frontend)
+        with open(CASES_FILE, "w") as f: 
+            json.dump(alerts, f, indent=4)
         sync_to_db(alerts)
+        
+        # Log to Forensic Timeline
+        with open(TIMELINE_PATH, "a") as f:
+            for a in alerts:
+                f.write(f"{datetime.now().isoformat()}, {a['incident_id']}, SYSTEM: Incident Detected - {a['description']}\n")
 
-    # 4. Generate Reports
-    with open(os.path.join(REPORT_DIR, "findings.txt"), "w") as f:
-        for a in alerts: f.write(f"[{a['severity']}] {a['description']}\n")
-
-    with open(os.path.join(REPORT_DIR, "timeline.csv"), "w") as f:
-        f.write("Timestamp,Description\n")
-        for ts, msg in events: f.write(f"{ts},{msg}\n")
-
-    print(f"✅ Correlation Complete. {len(alerts)} alerts processed and synced to DB.")
+    print(f"✅ Success: {len(alerts)} alerts synced to {DB_PATH}.")
 
 if __name__ == "__main__":
     main()

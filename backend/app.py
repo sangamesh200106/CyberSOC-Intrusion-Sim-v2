@@ -1,5 +1,8 @@
 from flask import Flask, jsonify, request
+from datetime import timezone
+from datetime import datetime, timedelta, timezone
 from flask_cors import CORS
+from dateutil import parser
 import os, threading, time, sqlite3, subprocess
 from datetime import datetime, timedelta
 from db import init_db, get_db
@@ -13,24 +16,37 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.abspath(os.path.join(BASE_DIR, '..'))
 REPORTS_DIR = os.path.join(ROOT_DIR, 'reports')
 TIMELINE_PATH = os.path.join(REPORTS_DIR, 'timeline.csv')
-SLA_POLICY = {"HIGH": 15, "MEDIUM": 60, "LOW": 240}
+SLA_POLICY = {"HIGH": 30, "MEDIUM": 60, "LOW": 240}
 
 os.makedirs(REPORTS_DIR, exist_ok=True)
 
 # --- HELPER: SLA CALCULATION ---
+from datetime import datetime, timedelta, timezone
+
+# In app.py
 def calculate_sla_remaining(start_time_str, severity):
     try:
-        clean_ts = start_time_str.replace('T', ' ')
+        # 1. Handle ISO format: "2026-02-05T21:30:00.123456"
+        clean_ts = start_time_str.replace('T', ' ').split('.')[0]
         start_dt = datetime.strptime(clean_ts, "%Y-%m-%d %H:%M:%S")
+        
         limit = SLA_POLICY.get(severity, 60)
         deadline = start_dt + timedelta(minutes=limit)
-        diff = deadline - datetime.now()
+        
+        # 2. Get current time
+        now = datetime.now()
+        diff = deadline - now
         seconds = int(diff.total_seconds())
-        if seconds < 0:
+
+        # If it's expired, return EXPIRED
+        if seconds <= 0:
             return "EXPIRED", "red"
+
+        # 3. Format into M:S
         return f"{seconds // 60}m {seconds % 60}s", "green"
-    except:
+    except Exception as e:
         return "N/A", "gray"
+
 
 # --- API: FORENSIC TIMELINE RECONSTRUCTION ---
 @app.route("/api/timeline", methods=["GET"])
@@ -166,16 +182,23 @@ def auto_escalate_worker():
             cur = conn.cursor()
             cur.execute("SELECT alert_id, severity, timestamp FROM alerts WHERE status != 'CLOSED'")
             for aid, sev, ts in cur.fetchall():
+                # Fix timestamp parsing here too
+                clean_ts = ts.replace('T', ' ').split('.')[0].split('+')[0]
+                start_dt = datetime.strptime(clean_ts, "%Y-%m-%d %H:%M:%S")
+                
                 limit = SLA_POLICY.get(sev, 60)
-                deadline = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S") + timedelta(minutes=limit)
+                deadline = start_dt + timedelta(minutes=limit)
+                
                 if datetime.now() > deadline and sev != "HIGH":
                     cur.execute("UPDATE alerts SET severity='HIGH' WHERE alert_id=?", (aid,))
                     with open(TIMELINE_PATH, 'a') as f:
                         f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}, {aid}, SYSTEM: SLA Breached - Auto-Escalated to HIGH\n")
             conn.commit()
             conn.close()
-        except: pass
+        except Exception as e:
+            print(f"Worker Error: {e}")
         time.sleep(30)
+
 
 if __name__ == "__main__":
     init_db()

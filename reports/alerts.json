@@ -558,5 +558,13 @@
         "description": "Phishing email detected (High): test_phish.eml",
         "timestamp": "2025-12-21 22:23:11",
         "status": "OPEN"
+    },
+    {
+        "alert_id": "ALERT-PHISH-71",
+        "source": "EMAIL",
+        "severity": "LOW",
+        "description": "Phishing email detected (Safe): Security Impossible may want to hire you.eml",
+        "timestamp": "2026-01-24 20:07:02",
+        "status": "OPEN"
     }
 ]
