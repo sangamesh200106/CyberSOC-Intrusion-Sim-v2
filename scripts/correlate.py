@@ -96,6 +96,26 @@ def detect_malware(events):
             })
     return alerts
 
+def detect_outbound(events):
+    hits = defaultdict(int)
+    alerts = []
+
+    for ts, msg in events:
+        m = re.search(r"(CONNECT|curl).*?(\d+\.\d+\.\d+\.\d+)", msg)
+        if m:
+            ip = m.group(2)
+            hits[ip] += 1
+
+            if hits[ip] >= 3:
+                alerts.append({
+                    "incident_id": generate_incident_id(),
+                    "timestamp": ts,
+                    "description": f"Suspicious outbound traffic to {ip}",
+                    "severity": "HIGH"
+                })
+
+    return alerts
+
 # ------------------------------
 # 3. DATABASE SYNC BRIDGE
 # ------------------------------
