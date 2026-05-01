@@ -566,5 +566,13 @@
         "description": "Phishing email detected (Safe): Security Impossible may want to hire you.eml",
         "timestamp": "2026-01-24 20:07:02",
         "status": "OPEN"
+    },
+    {
+        "alert_id": "ALERT-PHISH-72",
+        "source": "EMAIL",
+        "severity": "HIGH",
+        "description": "Phishing email detected (High): Thank you for your application!.eml",
+        "timestamp": "2026-02-10 20:12:53",
+        "status": "OPEN"
     }
 ]
